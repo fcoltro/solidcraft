@@ -5321,11 +5321,15 @@ fn blend_impl_tried(
             made,
         }))
     };
-    // a round over a hole or boss inside its band: refused where it would lose it
-    // ([`band_features`], solidcraft#33635-#33637, #36692)
+    // a round or an equal chamfer over a hole or boss inside its band: kept, or refused where it
+    // would lose it ([`band_features`], solidcraft#33635-#33637, #36692)
     let over = || {
-        if matches!(kind, Blend::Round | Blend::Curvature | Blend::Chord)
-            && setbacks.is_empty()
+        let band = match kind {
+            Blend::Round | Blend::Curvature => band_features::Band::Round(sizes),
+            Blend::Chord => band_features::Band::Chord(sizes),
+            Blend::Chamfer => band_features::Band::Chamfer(sizes),
+        };
+        if setbacks.is_empty()
             && edge_turns.is_empty()
             && sizes.iter().all(|&s| s.is_finite() && s > 0.0)
         {
@@ -5334,11 +5338,21 @@ fn blend_impl_tried(
             band_features::round_over(
                 body,
                 order,
-                kind,
+                band,
                 edges,
-                sizes,
                 options,
-                |copy, copy_order| build(copy, Some(copy_order), sizes),
+                |copy, copy_order| {
+                    if kind != Blend::Chamfer {
+                        return build(copy, Some(copy_order), sizes);
+                    }
+                    // (all that a chamfer is tried by with no island in its band, below)
+                    held_or_one_offset(
+                        copy,
+                        !options.square_wall_runs,
+                        || build(copy, Some(copy_order), sizes),
+                        || round_the_rim(copy, Some(copy_order), sizes),
+                    )
+                },
             )
         } else {
             Ok(None)
@@ -16184,7 +16198,35 @@ fn chamfer_sides_impl(
         });
         turns.or_refused_as_its_turns(made)
     };
-    match build(body, order, distance) {
+    // a chamfer over a hole or a boss inside its band ([`band_features`])
+    let over = || {
+        if in_turn != InTurn::No || !sides_ok(edges, along, distance, second) {
+            return Ok(None);
+        }
+        let options = BlendOptions {
+            contract,
+            ..BlendOptions::default()
+        };
+        band_features::round_over(
+            body,
+            order,
+            band_features::Band::Sides(distance, second),
+            edges,
+            options,
+            |copy, copy_order| {
+                build(copy, Some(copy_order), distance).map(|()| Blended {
+                    dropped: vec![false; edges.len()],
+                    holes: Vec::new(),
+                    made: Vec::new(),
+                })
+            },
+        )
+    };
+    let made = match over() {
+        Ok(None) => build(body, order, distance),
+        made => made.map(|_| ()),
+    };
+    match made {
         Err(e @ Error::TooLarge { .. })
             if in_turn == InTurn::No
                 && matches!(second, ChamferSecond::Angle(_))

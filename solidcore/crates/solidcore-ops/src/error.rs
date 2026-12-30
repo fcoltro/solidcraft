@@ -2338,10 +2338,10 @@ impl RoomReason {
                 "it reaches past the end of the other face, the one its first distance does not run along"
             }
             RoomReason::HoleInBand => {
-                "the round would remove the hole inside its band, which it cannot keep yet: round it smaller, or make the hole after the round"
+                "the round or chamfer would remove the hole inside its band, which it cannot keep yet: make it smaller, or make the hole after it"
             }
             RoomReason::BossInBand => {
-                "the round would remove the boss inside its band, which it cannot keep yet: round it smaller, or make the boss after the round"
+                "the round or chamfer would remove the boss inside its band, which it cannot keep yet: make it smaller, or make the boss after it"
             }
         }
     }
@@ -2702,7 +2702,7 @@ impl std::fmt::Display for Error {
                 };
                 write!(
                     f,
-                    "the round would remove the {what} inside its band at ({x:.3}, {y:.3}, {z:.3}), which it cannot keep yet: round it smaller, or make the {what} after the round"
+                    "the round or chamfer would remove the {what} inside its band at ({x:.3}, {y:.3}, {z:.3}), which it cannot keep yet: make it smaller, or make the {what} after it"
                 )
             }
             Error::Cancelled => write!(f, "cancelled"),

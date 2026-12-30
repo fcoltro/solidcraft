@@ -50,6 +50,28 @@ fn radius_of_chord(chord: f64, wedge: f64) -> f64 {
     chord / (2.0 * crate::math::det::sin(wedge / 2.0))
 }
 
+/// The radius of the round whose rails lie `distance` from edge `e` of `b` on each of its faces,
+/// at the edge's middle, as an equal chamfer's do: `distance / tan(wedge / 2)`. Not finite where
+/// the faces are tangent along the edge.
+pub fn chamfer_radius(k: &Kernel, b: &mut Brep, e: EdgeId, distance: f64) -> Result<f64> {
+    Ok(distance / crate::math::det::tan(wedge_at_middle(k, b, e)? / 2.0))
+}
+
+/// How far from edge `e` of `b` the chamfer that starts `distance` along one of its faces, at
+/// `angle` to it, meets the other, at the edge's middle: with the faces `pi - wedge` apart, the
+/// triangle's sine rule gives `distance sin(angle) / sin(wedge - angle)`. Not finite, or not above
+/// 0, where it meets it nowhere.
+pub fn angled_chamfer_reach(
+    k: &Kernel,
+    b: &mut Brep,
+    e: EdgeId,
+    distance: f64,
+    angle: f64,
+) -> Result<f64> {
+    let wedge = wedge_at_middle(k, b, e)?;
+    Ok(distance * crate::math::det::sin(angle) / crate::math::det::sin(wedge - angle))
+}
+
 /// The islands of `b` whose rim reaches into the band of the round of radius `r` on each
 /// picked edge `e` (each found once).
 ///

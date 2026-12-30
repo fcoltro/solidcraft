@@ -42205,6 +42205,36 @@ fn refused_for_losing(b: &Body, edge: usize, r: f64, kind: blend::BandFeatureKin
     assert_eq!(b.volume(1e-10).unwrap().to_bits(), before.to_bits());
 }
 
+/// What stands out of a blend's fill of a pin of radius `pin` and height `top` whose middle is
+/// `off` from the wall: `top - fill(x)` where that is above 0, `x` the distance from the wall, over
+/// the pin's foot. The fill is `r - x` high for a `chamfer` and `r - sqrt(r^2 - (r - x)^2)` for a
+/// round, out to `x = r`. Summed over chords at even angles.
+fn pin_out_of_the_fill(chamfer: bool, r: f64, pin: f64, off: f64, top: f64) -> f64 {
+    let n = 200_000_u32;
+    let step = PI / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let a = (f64::from(i) + 0.5) * step;
+            let to_rail = (r - off - pin * det::cos(a)).max(0.0);
+            let fill = if chamfer {
+                to_rail
+            } else {
+                r - (r * r - to_rail * to_rail).sqrt()
+            };
+            (top - fill).max(0.0) * 2.0 * pin * pin * det::sin(a).powi(2) * step
+        })
+        .sum()
+}
+
+/// What a hole of radius `hole`, `off` from the wall and `deep` below the floor, takes out of a
+/// part whose foot is rounded `r` over it: its own depth and, up through the round, the fill
+/// `r - sqrt(r^2 - (r - x)^2)` over its mouth. The fill is what a pin as high as the band is wide
+/// lacks of its whole height ([`pin_out_of_the_fill`]).
+fn hole_through_the_fill(r: f64, hole: f64, off: f64, deep: f64) -> f64 {
+    let mouth = PI * hole * hole;
+    mouth * (deep + r) - pin_out_of_the_fill(false, r, hole, off, r)
+}
+
 /// The block of SCX's concave-band cases: 40 x 30 x 20 with a 40 x 10 x 10 step on it.
 fn stepped_block() -> Body {
     solidcore_ops::boolean::boolean(
@@ -42243,10 +42273,11 @@ fn a_round_that_would_lose_a_hole_in_its_band_is_refused() {
 
 /// A boss inside a concave round's band (SCX `concave-band-boss-lost`, solidcraft#33636): a boss
 /// of radius 0.5, height 2 at (20, 12) on the low top of [`stepped_block`], the step's foot
-/// rounded 3 (its band on the low top runs out to y 13). The round made dropped the boss:
-/// refused, naming the boss.
+/// rounded 3 (its band on the low top runs out to y 13). The round made dropped the boss, and was
+/// then refused. The part is the block, 28000, the round's fill, `(1 - pi/4) 9 * 40`, and the boss
+/// out of it.
 #[test]
-fn a_concave_round_that_would_lose_a_boss_in_its_band_is_refused() {
+fn a_concave_round_keeps_a_boss_in_its_band() {
     all_fixes();
     let b = solidcore_ops::boolean::boolean(
         stepped_block(),
@@ -42256,13 +42287,12 @@ fn a_concave_round_that_would_lose_a_boss_in_its_band_is_refused() {
     .unwrap()
     .unwrap();
     let foot = edge_at(&b, [5.0, 10.0, 20.0]);
-    refused_for_losing(
-        &b,
-        foot,
-        3.0,
-        blend::BandFeatureKind::Boss,
-        [20.0, 12.0, 20.0],
-    );
+    blend(&b, Blend::Round, &[foot], &[3.0], &[], Corners::Filled).unwrap();
+    assert!(b.check(CheckLevel::All).unwrap().is_valid());
+    let fill = (1.0 - PI / 4.0) * 9.0 * 40.0;
+    let want = 28_000.0 + fill + pin_out_of_the_fill(false, 3.0, 0.5, 2.0, 2.0);
+    let got = volume(&b);
+    assert!((got - want).abs() < 1e-5, "{got} for {want}");
 }
 
 /// The part of tangency-labs/solidcraft#38092: a block 30 x 65 x 12 under z 0 with a block
@@ -42302,9 +42332,8 @@ fn wall_with_hole_beside(off: f64, top: f64) -> (Body, Vec<usize>) {
 /// The nick is 1.7e-4 mm^2 at 0.998, so the hole's height moves the volume by less than 4e-4
 /// between the heights here.
 ///
-/// A hole clear of the wall is an island in the floor, which the round alone is refused for losing
-/// ([`a_concave_round_that_would_fill_a_hole_in_its_band_is_refused`]): the application builds
-/// that round, and its own tests check it.
+/// A hole clear of the wall is an island in the floor
+/// ([`a_concave_round_keeps_a_hole_in_its_band_open`]).
 #[test]
 fn a_round_beside_a_hole_that_nicks_the_wall_keeps_the_hole() {
     use solidcore_ops::PointClass::Outside;
@@ -42519,10 +42548,11 @@ fn a_chamfer_beside_a_hole_that_reaches_past_it_keeps_the_hole_open() {
 /// A hole whose mouth a concave round covers (SCX `concave-fill-hole-filled`,
 /// solidcraft#33637): a hole of radius 0.5 at (20, 12) down to z 18 in the low top of
 /// [`stepped_block`], the step's foot rounded 3. The round made filled the hole, its 2 mm
-/// below the old top too: refused, naming the hole. (Whether to build the sealed void is the
-/// owner's call.)
+/// below the old top too, and was then refused. The hole goes on up through the round, as the
+/// application has built it (solidcraft#39498) and as a hole in a boss does (solidcraft#38840):
+/// the part is the block, 28000, and the round's fill, `(1 - pi/4) 9 * 40`, less the hole.
 #[test]
-fn a_concave_round_that_would_fill_a_hole_in_its_band_is_refused() {
+fn a_concave_round_keeps_a_hole_in_its_band_open() {
     all_fixes();
     let b = solidcore_ops::boolean::boolean(
         stepped_block(),
@@ -42532,13 +42562,12 @@ fn a_concave_round_that_would_fill_a_hole_in_its_band_is_refused() {
     .unwrap()
     .unwrap();
     let foot = edge_at(&b, [5.0, 10.0, 20.0]);
-    refused_for_losing(
-        &b,
-        foot,
-        3.0,
-        blend::BandFeatureKind::Hole,
-        [20.0, 12.0, 20.0],
-    );
+    blend(&b, Blend::Round, &[foot], &[3.0], &[], Corners::Filled).unwrap();
+    assert!(b.check(CheckLevel::All).unwrap().is_valid());
+    let fill = (1.0 - PI / 4.0) * 9.0 * 40.0;
+    let want = 28_000.0 + fill - hole_through_the_fill(3.0, 0.5, 2.0, 2.0);
+    let got = volume(&b);
+    assert!((got - want).abs() < 1e-5, "{got} for {want}");
 }
 
 /// The part of #37977 before its tube: a floor 45 x 40 x 5 under z 0 with a wall 20 high
@@ -42838,9 +42867,8 @@ fn a_concave_chamfer_keeps_a_tube_in_its_band() {
 
 /// #37977: a tube beside a plain hole, both in the band: the hole goes on up through the round
 /// (its circle of radius 0.8, 3 from the wall, takes the floor's 5 and the round over it). A tube
-/// whose foot touches the band's edge (its middle 4.5 from the wall) is not built yet, and a boss
-/// with no hole is still refused: never made without it. One with a hole only as deep as the boss
-/// is kept as a tube is (#38840).
+/// whose foot touches the band's edge (its middle 4.5 from the wall) is not built yet. A boss with
+/// no hole, or with one only as deep as the boss (#38840), is kept as a tube is.
 #[test]
 fn a_round_beside_a_tube_keeps_the_holes_and_loses_no_boss() {
     all_fixes();
@@ -42878,7 +42906,12 @@ fn a_round_beside_a_tube_keeps_the_holes_and_loses_no_boss() {
     };
     let b = boss();
     let foot = edge_at(&b, [0.0, 15.0, 0.0]);
-    refused_for_losing(&b, foot, 6.0, blend::BandFeatureKind::Boss, [3.0, 0.0, 0.0]);
+    blend(&b, Blend::Round, &[foot], &[6.0], &[], Corners::Filled).unwrap();
+    assert!(b.check(CheckLevel::All).unwrap().is_valid());
+    // the tube with its bore filled, the floor's 5 included
+    let want = rounded_beside_a_tube(3.0, 12.0, false) + 0.64 * PI * 17.0;
+    let got = volume(&b);
+    assert!((got - want).abs() < 1e-4, "{got} for {want}");
     // the hole as deep as the boss: the tube, with the floor's 5 under its bore still there
     let b = cut(boss(), [3.0, 0.0, 0.0], 13.0);
     let foot = edge_at(&b, [0.0, 15.0, 0.0]);
@@ -43064,52 +43097,162 @@ fn a_hole_in_a_boss_under_a_concave_round_goes_on_up_through_it() {
     }
 }
 
-/// #36692: chord-length and curvature-continuous rounds of the step's foot of [`stepped_block`]
-/// over a boss, or over a blind hole, inside their band are refused as the constant round of the
-/// same width is (the two tests above), naming what would be lost, and leave the body as it was.
-/// Both dropped the boss and filled the hole with no error. The chord is the constant round's of
-/// radius 3 at a square corner, `3 sqrt(2)`; the curvature-continuous round has its rails.
+/// Chamfers of two distances, or of a distance and an angle, of a step's foot keep a pin, and a
+/// hole, in their band: they were made without the pin, and with the hole filled, with no error.
+/// The fill is a triangle, `b (1 - x / a)` high at `x` from the wall for `a` along the floor and
+/// `b` up the wall, which is `b / a` times an equal chamfer's of `a`: so the pin's part is that
+/// chamfer's with the heights along the wall `b / a` times as large ([`pin_out_of_the_fill`]).
 #[test]
-fn chord_and_curvature_rounds_that_would_lose_a_boss_or_a_hole_are_refused() {
+fn chamfers_of_two_sizes_keep_a_pin_or_a_hole_in_their_band() {
+    use solidcore_ops::boolean::boolean;
+    use solidcore_ops::BooleanOp::{Subtract, Union};
     all_fixes();
-    let at = [20.0, 12.0, 20.0];
+    let (a, r, off) = (40.0, 10.0, 25.0);
+    // up the wall: 48, and 40 tan(0.7)
+    for (second, b) in [
+        (ChamferSecond::Distance(48.0), 48.0),
+        (ChamferSecond::Angle(0.7), a * det::tan(0.7)),
+    ] {
+        let bare = 400.0 * 300.0 * 120.0 + 400.0 * 100.0 * 140.0 + a * b / 2.0 * 400.0;
+        let out = |top: f64| b / a * pin_out_of_the_fill(true, a, r, off, top * a / b);
+        // a hole 30 deep takes that and the fill over its mouth: 60 less what stands out of it
+        let hole = PI * r * r * (30.0 + 60.0) - out(60.0);
+        for (op, from, height, want) in [
+            (Union, 100.0, 38.0, bare + out(18.0)),
+            (Union, 100.0, 80.0, bare + out(60.0)),
+            (Subtract, 90.0, 200.0, bare - hole),
+        ] {
+            let what = format!("{second:?}, {op:?} to {}", from + height);
+            let floor = make_box([0.0, -300.0, 0.0], [400.0, 300.0, 120.0]).unwrap();
+            let wall = make_box([0.0, -100.0, 120.0], [400.0, 100.0, 140.0]).unwrap();
+            let step = boolean(floor, wall, Union).unwrap().unwrap();
+            let tool = make_cylinder([200.0, -100.0 - off, from], r, height).unwrap();
+            let part = boolean(step, tool, op).unwrap().unwrap();
+            let foot = edge_at(&part, [8.0, -100.0, 120.0]);
+            // the first distance along the floor, the face that looks up
+            chamfer_sides_facing(&part, &[foot], a, second, [0.0, 0.0, 1.0])
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!(part.check(CheckLevel::All).unwrap().is_valid(), "{what}");
+            let got = volume(&part);
+            assert!((got - want).abs() < 0.05, "{what}: {got} for {want}");
+        }
+    }
+}
+
+/// A pin standing in the band of a blend of a step's foot stays: the part is the step, the blend's
+/// fill along it and the pin out of that ([`pin_out_of_the_fill`]). A chamfer was made without the
+/// pin, with no error, and a round was refused. The curvature-continuous round has no such closed
+/// form: it is the same round of the bare step with the pin added after. Each has as many faces as
+/// that body too, the blend's flat ends one with the step's.
+#[test]
+fn a_blend_of_a_step_s_foot_keeps_a_pin_in_its_band() {
+    use solidcore_ops::boolean::boolean;
+    use solidcore_ops::BooleanOp::Union;
+    all_fixes();
+    let join = |a, b| boolean(a, b, Union).unwrap().unwrap();
+    // the part's scale, the blend's size, the pin's radius, its middle's distance from the wall,
+    // its height
+    for [s, r, pin, off, top] in [
+        [1.0, 40.0, 10.0, 25.0, 18.0],
+        [0.1, 40.0, 10.0, 25.0, 30.0],
+        [2.0, 30.0, 8.0, 20.0, 18.0],
+    ] {
+        let step = || {
+            let floor = [[0.0, -300.0, 0.0], [400.0, 300.0, 120.0]];
+            let wall = [[0.0, -100.0, 120.0], [400.0, 100.0, 140.0]];
+            let [floor, wall] = [floor, wall].map(|b| b.map(|p| p.map(|x: f64| x * s)));
+            join(
+                make_box(floor[0], floor[1]).unwrap(),
+                make_box(wall[0], wall[1]).unwrap(),
+            )
+        };
+        let made_pin = || {
+            let foot = [200.0 * s, (-100.0 - off) * s, 100.0 * s];
+            make_cylinder(foot, pin * s, (20.0 + top) * s).unwrap()
+        };
+        for kind in [Blend::Chamfer, Blend::Round, Blend::Curvature] {
+            let what = format!("scale {s}, {kind:?} {r}, pin {pin} at {off}, {top} high");
+            let blended = |b: &Body| {
+                let foot = edge_at(b, [8.0 * s, -100.0 * s, 120.0 * s]);
+                blend(b, kind, &[foot], &[r * s], &[], Corners::Filled)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            };
+            let bare = step();
+            blended(&bare);
+            let added_after = join(bare, made_pin());
+            let b = join(step(), made_pin());
+            blended(&b);
+            assert!(b.check(CheckLevel::All).unwrap().is_valid(), "{what}");
+            let out = |chamfer| pin_out_of_the_fill(chamfer, r, pin, off, top);
+            let step = 400.0 * 300.0 * 120.0 + 400.0 * 100.0 * 140.0;
+            let want = match kind {
+                Blend::Chamfer => step + r * r / 2.0 * 400.0 + out(true),
+                Blend::Round => step + (1.0 - PI / 4.0) * r * r * 400.0 + out(false),
+                _ => volume(&added_after) / s.powi(3),
+            };
+            let got = volume(&b) / s.powi(3);
+            assert!((got - want).abs() < 0.05, "{what}: {got} for {want}");
+            assert_eq!(
+                b.counts().unwrap()[0],
+                added_after.counts().unwrap()[0],
+                "{what}: faces"
+            );
+        }
+    }
+}
+
+/// #36692: chord-length and curvature-continuous rounds of the step's foot of [`stepped_block`]
+/// keep a boss, or a blind hole, inside their band, as the constant round of the same width does;
+/// both dropped the boss and filled the hole with no error, and were then refused. The chord is the
+/// constant round's of radius 3 at a square corner, `3 sqrt(2)`, so the part is the constant
+/// round's: the block and its fill, with the boss out of it
+/// ([`a_concave_round_keeps_a_boss_in_its_band`]) or less the hole up through it
+/// ([`a_concave_round_keeps_a_hole_in_its_band_open`]). The curvature-continuous round has its
+/// rails, and the part is the bare block's round with the boss added or the hole cut after.
+#[test]
+fn chord_and_curvature_rounds_keep_a_boss_or_a_hole_in_their_band() {
+    use solidcore_ops::boolean::boolean;
+    use solidcore_ops::BooleanOp::{Subtract, Union};
+    all_fixes();
+    let fill = (1.0 - PI / 4.0) * 9.0 * 40.0;
     for (kind, size) in [
         (Blend::Chord, 3.0 * 2.0_f64.sqrt()),
         (Blend::Curvature, 3.0),
         (Blend::Round, 3.0),
     ] {
-        for (what, from, height, op) in [
+        for (op, from, height, known) in [
             (
-                blend::BandFeatureKind::Boss,
+                Union,
                 20.0,
                 2.0,
-                solidcore_ops::BooleanOp::Union,
+                pin_out_of_the_fill(false, 3.0, 0.5, 2.0, 2.0),
             ),
             (
-                blend::BandFeatureKind::Hole,
+                Subtract,
                 18.0,
                 5.0,
-                solidcore_ops::BooleanOp::Subtract,
+                -hole_through_the_fill(3.0, 0.5, 2.0, 2.0),
             ),
         ] {
-            let b = solidcore_ops::boolean::boolean(
-                stepped_block(),
-                make_cylinder([20.0, 12.0, from], 0.5, height).unwrap(),
-                op,
-            )
-            .unwrap()
-            .unwrap();
-            let before = volume(&b);
-            let foot = edge_at(&b, [5.0, 10.0, 20.0]);
-            match blend(&b, kind, &[foot], &[size], &[], Corners::Filled) {
-                Err(Error::BandFeatureLost { kind: k, at: p }) => {
-                    assert_eq!(k, what, "{kind:?}");
-                    let d = (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f64>().sqrt();
-                    assert!(d < 1e-6, "{kind:?} {what:?}: {p:?}");
-                }
-                other => panic!("{kind:?} {what:?}: {other:?}"),
-            }
-            assert_eq!(volume(&b).to_bits(), before.to_bits(), "{kind:?} {what:?}");
+            let what = format!("{kind:?} {op:?}");
+            let tool = || make_cylinder([20.0, 12.0, from], 0.5, height).unwrap();
+            let round = |b: &Body| {
+                let foot = edge_at(b, [5.0, 10.0, 20.0]);
+                blend(b, kind, &[foot], &[size], &[], Corners::Filled)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            };
+            let b = boolean(stepped_block(), tool(), op).unwrap().unwrap();
+            round(&b);
+            assert!(b.check(CheckLevel::All).unwrap().is_valid(), "{what}");
+            let want = if kind == Blend::Curvature {
+                let bare = stepped_block();
+                round(&bare);
+                volume(&boolean(bare, tool(), op).unwrap().unwrap())
+            } else {
+                28_000.0 + fill + known
+            };
+            let got = volume(&b);
+            assert!((got - want).abs() < 1e-5, "{what}: {got} for {want}");
         }
     }
 }

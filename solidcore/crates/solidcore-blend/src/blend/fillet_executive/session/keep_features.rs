@@ -135,7 +135,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::cliff_overflow::SOLVER_EDGE;
 use super::{invalid, FilletObject, FilletSession};
 use crate::blend::chamfer_side;
-use crate::blend::fillet_cliff_overflow::{distance_to_surface, edge_curve, plane_of, Refusal};
+use crate::blend::fillet_cliff_overflow::{
+    distance_to_surface, edge_curve, plane_of, PlaneFrame, Refusal,
+};
 use crate::blend::fillet_geom::p1::{FilletErrorType, FilletGeomType, FilletSurfaceStorage};
 use crate::blend::fillet_solver::p1::{FilletSurfaceGenerator, FilletSurfaceGeneratorType};
 use crate::blend::fillet_solver::p5::{edge_bounds_material_linked, is_concave_edge};
@@ -1111,6 +1113,49 @@ fn filling_faces(
         }
     }
     Ok(filling)
+}
+
+/// Not the fork's: the plane face `f` lies on, `None` for one that is not flat.
+fn on_plane(k: &Kernel, b: &Brep, f: FaceId) -> Result<Option<PlaneFrame>> {
+    face::p2::surface(b, f)?
+        .map(|s| plane_of(k, s))
+        .transpose()
+        .map(Option::flatten)
+}
+
+/// Not the fork's: whether edge `e` of `b` parts one of the flat `ends` of the blends from a face
+/// that is none of them and lies on the same plane, within `tol` along the edge.
+fn between_end_and_its_plane(
+    k: &Kernel,
+    b: &Brep,
+    e: EdgeId,
+    ends: &BTreeSet<FaceId>,
+    tol: f64,
+) -> Result<bool> {
+    let faces = edge::faces(b, e, None)?;
+    let [p, q] = faces[..] else {
+        return Ok(false);
+    };
+    if ends.contains(&p) == ends.contains(&q) {
+        return Ok(false);
+    }
+    let (Some(p), Some(q)) = (on_plane(k, b, p)?, on_plane(k, b, q)?) else {
+        return Ok(false);
+    };
+    let length = crate::query::edge::calculate_bounding_box(
+        k,
+        b,
+        e,
+        crate::nurbs::b_spline_curve::BoundingBoxRequest {
+            normal: true,
+            ..Default::default()
+        },
+        false,
+    )?
+    .normal
+    .map_or(f64::INFINITY, |x| (x.max() - x.min()).length());
+    // (the edge lies in both planes)
+    Ok(p.z.cross(q.z).length() * length <= tol)
 }
 
 /// Not the fork's: within this angle (radians, half a degree, the solvers' angular tolerance) of
@@ -2576,13 +2621,23 @@ impl FilletSession<'_> {
 
         // the sheet and the bosses' continued walls sewn in, and the body oriented
         let kept_faces = crate::topology::brep::p1::faces(sheet, None)?;
-        crate::blend::feature_executive::copy_faces_carrying(
+        let (copied, _) = crate::blend::feature_executive::copy_faces_carrying(
             k,
             sheet,
             &kept_faces,
             self.objects.target,
             false,
         )?;
+        // not the fork's: the flat ends of the blends, in the target
+        let mut ends: BTreeSet<FaceId> = BTreeSet::new();
+        for (own, &made) in kept_faces.iter().zip(&copied) {
+            if sheet_faces.contains(own)
+                && !blends.contains_key(own)
+                && on_plane(k, self.objects.target, made)?.is_some()
+            {
+                ends.insert(made);
+            }
+        }
         let target_tol = tol;
         let stitched = crate::topology::brep::p4::stitch_faces(
             k,
@@ -2614,7 +2669,8 @@ impl FilletSession<'_> {
             return Err(self.feature_lost());
         }
         // each boss's wall and its continuation one face again: only the edges along its
-        // footprint go
+        // footprint go. Not the fork's: and a blend's flat end one face with the face it runs on in,
+        // as the merge leaves it: the edges between the two go as well
         let mut keep = Vec::new();
         let mut any_rim = false;
         for e in crate::topology::brep::p1::edges(self.objects.target, None)? {
@@ -2627,7 +2683,7 @@ impl FilletSession<'_> {
                     rim = true;
                 }
             }
-            if rim {
+            if rim || between_end_and_its_plane(k, self.objects.target, e, &ends, on_tol)? {
                 any_rim = true;
             } else {
                 keep.push(e);
