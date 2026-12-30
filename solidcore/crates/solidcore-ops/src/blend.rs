@@ -5335,25 +5335,18 @@ fn blend_impl_tried(
         {
             // the same split-rim retry as the plain path ([`or_with_swept_walls`], #32012): the
             // guard leaves `edge_turns` and `setbacks` empty, so `build` passes what main did
-            band_features::round_over(
-                body,
-                order,
-                band,
-                edges,
-                options,
-                |copy, copy_order| {
-                    if kind != Blend::Chamfer {
-                        return build(copy, Some(copy_order), sizes);
-                    }
-                    // (all that a chamfer is tried by with no island in its band, below)
-                    held_or_one_offset(
-                        copy,
-                        !options.square_wall_runs,
-                        || build(copy, Some(copy_order), sizes),
-                        || round_the_rim(copy, Some(copy_order), sizes),
-                    )
-                },
-            )
+            band_features::round_over(body, order, band, edges, options, |copy, copy_order| {
+                if kind != Blend::Chamfer {
+                    return build(copy, Some(copy_order), sizes);
+                }
+                // (all that a chamfer is tried by with no island in its band, below)
+                held_or_one_offset(
+                    copy,
+                    !options.square_wall_runs,
+                    || build(copy, Some(copy_order), sizes),
+                    || round_the_rim(copy, Some(copy_order), sizes),
+                )
+            })
         } else {
             Ok(None)
         }
