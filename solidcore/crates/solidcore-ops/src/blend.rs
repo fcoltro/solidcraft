@@ -7754,6 +7754,53 @@ fn blend_routes(
             return Ok(made);
         }
     }
+    // (not upstream, tangency-labs/solidcraft#44759) an equal chamfer whose line on a flat face
+    // lies under a solid standing on that face, across its foot: the solid is carried down to the
+    // chamfer, as it is to a round there. The executives refuse the round, but trim the chamfer
+    // under the solid and leave it hanging over a gap. Where this does not build, they go on as before
+    if kind == Blend::Chamfer
+        && in_turn == InTurn::No
+        && corners == Corners::Filled
+        && setbacks.is_empty()
+        && edge_turns.is_empty()
+    {
+        let note = crate::session::note();
+        let failed = crate::session::failed_so_far();
+        match crate::attempts::run_opt("ops.blend.chamfer_under_a_solid", || {
+            Ok(
+                match round_into_wall::blend_into_walls(
+                    body,
+                    order,
+                    kind,
+                    edges,
+                    &each,
+                    options,
+                    false,
+                    split,
+                    round_into_wall::LastWalls::Crossed,
+                    round_into_wall::Pieces::Either,
+                )? {
+                    Some(round_into_wall::IntoWalls::Made(made)) => Some(made),
+                    _ => None,
+                },
+            )
+        }) {
+            Ok(Some(made)) => {
+                return Ok(Blended {
+                    dropped: vec![false; edges.len()],
+                    holes: Vec::new(),
+                    made,
+                });
+            }
+            Err(e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile)) => {
+                return Err(e);
+            }
+            Ok(None) | Err(_) => {
+                crate::session::note_back(note);
+                crate::session::failure_back(failed);
+            }
+        }
+    }
     // (not upstream) an equal chamfer or single inside round ending on a narrow flat face
     // that turns into a curved one: the executives would cap it with a wall in that face's
     // plane, so it is carried on past the face first ([`blend_running_out`])

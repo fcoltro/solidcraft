@@ -1,0 +1,1 @@
+blend: an equal chamfer reaching under part of a solid standing on its face carries the solid down to the chamfer where it left a gap (#44759)

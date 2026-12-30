@@ -2466,8 +2466,10 @@ fn a_chamfer_running_into_two_earlier_ones_takes_what_lies_beyond_it() {
 /// The half-space cut takes only what the picked edge's chamfer takes, so it is not made where the
 /// part is not convex all along the edge's line, and the executives' refusal stands, the body as it
 /// was: under a post on the chamfer's band, square or round, which the cut left floating as a piece
-/// of its own, a round one also half on the band, which the cut left overhanging: refused naming
-/// the size that stays clear of that post, which stands 1.8 from the edge.
+/// of its own, a round one also half on the band, which the cut left overhanging. `chamfer_sides`
+/// refuses that one, naming the size that stays clear of the post, which stands 1.8 from the edge;
+/// `blend` carries the post down to the chamfer (#44759), and so keeps the wedge under half of it,
+/// 2/3 of its radius cubed.
 #[test]
 fn a_chamfer_is_not_cut_as_its_half_space_under_a_post() {
     use solidcore_ops::BooleanOp;
@@ -2489,7 +2491,16 @@ fn a_chamfer_is_not_cut_as_its_half_space_under_a_post() {
         ),
     ] {
         let (before, _) = b.copy().unwrap().to_record().unwrap();
+        let volume = b.volume(1e-12).unwrap();
         for (i, (made, r)) in long_edge_chamfered(&b).into_iter().enumerate() {
+            if i == 1 && what.contains("across") {
+                r.unwrap();
+                let took = volume - made.volume(1e-12).unwrap();
+                let want = 40.0 - 4.0 * (0.64 - 0.576 + 0.512 / 3.0) - 2.0 / 3.0 * 0.008;
+                assert!((took - want).abs() < 1e-6, "{what}: {took} vs {want}");
+                assert_eq!(made.to_record().unwrap().0.shells.len(), 1, "{what}");
+                continue;
+            }
             assert!(
                 matches!(
                     r,
@@ -3635,18 +3646,29 @@ fn issue_34350_chamfer_end_arc_of_rod_with_flat_past_flat_depth() {
         let rboss = make_cylinder([3.0, 0.0, 18.0], 1.0, 5.0).unwrap();
         let with_rboss = boolean(cut_rod2, rboss, BooleanOp::Union).unwrap().unwrap();
         let arc2 = edge_at(&with_rboss, [-5.0, 0.0, 20.0]);
-        assert!(
-            blend(
-                &with_rboss,
-                Blend::Chamfer,
-                &[arc2],
-                &[2.2],
-                &[],
-                Corners::Filled
-            )
-            .is_err(),
-            "chamfer 2.2 must not cut through flush round boss"
-        );
+        // The chamfer's line crosses this boss's foot, so the boss is carried down to it (#44759): as
+        // the rod chamfered first and cut and given its boss after.
+        blend(
+            &with_rboss,
+            Blend::Chamfer,
+            &[arc2],
+            &[2.2],
+            &[],
+            Corners::Filled,
+        )
+        .unwrap();
+        let first = make_cylinder([0.0, 0.0, 0.0], 5.0, 20.0).unwrap();
+        let rim = edge_at(&first, [-5.0, 0.0, 20.0]);
+        blend(&first, Blend::Chamfer, &[rim], &[2.2], &[], Corners::Filled).unwrap();
+        let flat3 = make_box([4.0, -6.0, -1.0], [3.0, 12.0, 22.0]).unwrap();
+        let first = boolean(first, flat3, BooleanOp::Subtract).unwrap().unwrap();
+        let same = make_cylinder([3.0, 0.0, 17.0], 1.0, 6.0).unwrap();
+        let first = boolean(first, same, BooleanOp::Union).unwrap().unwrap();
+        let (got, want) = (common::volume(&with_rboss), common::volume(&first));
+        assert!((got - want).abs() < 1e-6, "round boss: {got} for {want}");
+        assert_eq!(with_rboss.to_record().unwrap().0.shells.len(), 1);
+        let rep = with_rboss.check(CheckLevel::All).unwrap();
+        assert!(rep.is_valid(), "round boss:\n{}", rep.text);
     }
 }
 

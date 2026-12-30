@@ -58337,3 +58337,64 @@ fn a_step_whose_wall_is_not_square_to_the_round_names_a_size_that_builds() {
         refused_then_built(&b, [0.0, c + big, 6.0], [0.0, 0.0, 6.0], 1.0, &case);
     }
 }
+
+/// solidcraft#44759: an equal chamfer whose line lies under a solid standing partly over it left
+/// that solid hanging over a gap. The solid reaches down to the chamfer, as it does to a round:
+/// the part gains, over the footprint within the chamfer's distance, the depth of the cut there.
+#[test]
+fn a_solid_standing_partly_over_a_chamfer_is_carried_down_to_it() {
+    use solidcore_ops::{boolean::boolean, BooleanOp};
+    all_fixes();
+    let plate = || make_box([0.0; 3], [40.0, 60.0, 20.0]).unwrap();
+    let block = |x: f64, y: f64, long: f64| make_box([x, y, 20.0], [long, 10.0, 4.0]).unwrap();
+    let on = |solids: Vec<Body>| {
+        solids.into_iter().fold(plate(), |part, solid| {
+            boolean(part, solid, BooleanOp::Union).unwrap().unwrap()
+        })
+    };
+    // the depth of a cut of `d` over a footprint 10 wide from `x` on past the cut
+    let under = |x: f64, d: f64| 10.0 * (d - x) * (d - x) / 2.0;
+    // over the disc of radius 4 about (6, 30): the integral of (d - x) across the segment the
+    // chamfer's line cuts off it
+    let under_post = |d: f64| {
+        let h = 6.0 - d;
+        let half = (16.0 - h * h).sqrt();
+        2.0 * half.powi(3) / 3.0 - h * (16.0 * (h / 4.0).acos() - h * half)
+    };
+    for d in [3.0, 5.0, 7.0, 9.0] {
+        let cases = [
+            ("a block", on(vec![block(2.0, 20.0, 8.0)]), under(2.0, d)),
+            (
+                "two blocks",
+                on(vec![block(2.0, 10.0, 8.0), block(1.0, 35.0, 11.0)]),
+                under(2.0, d) + under(1.0, d),
+            ),
+            (
+                "a round post",
+                on(vec![make_cylinder([6.0, 30.0, 20.0], 4.0, 5.0).unwrap()]),
+                under_post(d),
+            ),
+        ];
+        for (what, part, carried) in cases {
+            let before = volume(&part);
+            let edge = edge_at(&part, [0.0, 30.0, 20.0]);
+            blend(&part, Blend::Chamfer, &[edge], &[d], &[], Corners::Filled)
+                .unwrap_or_else(|e| panic!("{what} over a chamfer of {d}: {e}"));
+            assert!(
+                part.check(CheckLevel::All).unwrap().is_valid(),
+                "{what} {d}"
+            );
+            let want = before - 30.0 * d * d + carried;
+            let got = volume(&part);
+            assert!(
+                rel(got, want) < 1e-9,
+                "{what} over a chamfer of {d}: {got}, not {want}"
+            );
+        }
+    }
+    // clear of the block, the chamfer is the plain one
+    let part = on(vec![block(6.0, 20.0, 8.0)]);
+    let edge = edge_at(&part, [0.0, 30.0, 20.0]);
+    blend(&part, Blend::Chamfer, &[edge], &[5.0], &[], Corners::Filled).unwrap();
+    assert!(rel(volume(&part), 48_320.0 - 750.0) < 1e-9);
+}

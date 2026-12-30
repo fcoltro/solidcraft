@@ -126,6 +126,10 @@ pub(super) enum LastWalls {
     SquareRuns { only: bool },
     /// The round walls whose axis lies along the face.
     Round,
+    /// None, and asked before any other way of building, not last: only where the blend's contact
+    /// line, its size from the picked edges, crosses the foot of a solid standing on the face
+    /// ([`WallColumn::crossed_at`], tangency-labs/solidcraft#44759).
+    Crossed,
 }
 
 /// Which edges [`blend_into_walls`] blends where the cut that took the walls away parted a picked
@@ -551,6 +555,9 @@ pub(super) fn blend_into_walls(
         }
         let mut columns = plan(k, b, &picked, size, square_runs, round_walls)?;
         if round_walls && !columns.iter().any(WallColumn::round) {
+            return Ok(Ok(None));
+        }
+        if last == LastWalls::Crossed && !columns.iter().any(|c| c.crossed_at(size)) {
             return Ok(Ok(None));
         }
         if square_only {

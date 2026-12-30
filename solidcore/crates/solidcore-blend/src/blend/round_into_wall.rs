@@ -228,6 +228,10 @@ pub struct WallColumn {
     /// round carrying one wall on ([`smooth_feet`]) and comes from in front of that wall, with
     /// the wall's place in [`Self::half_spaces`].
     pub into_walls: Vec<(EdgeId, usize)>,
+    /// How far a loop's nearest and farthest points lie from the picked edges of its face, read at
+    /// a few points of each piece; `None` for a foot that closes no loop. Whether a blend's contact
+    /// line crosses it ([`WallColumn::crossed_at`]).
+    pub span: Option<[f64; 2]>,
 }
 
 /// How far from square to the face a wall's slope must be to lean over it (one minus the
@@ -240,6 +244,18 @@ pub const LEANS: f64 = 1e-6;
 pub const BESIDE: f64 = 0.125;
 
 impl WallColumn {
+    /// Whether the line `reach` from the picked edges on the face crosses the loop of a solid
+    /// standing on it: the solid is partly over what a chamfer of that distance takes. Not a
+    /// cavity's loop, which has the picked edge within it, nor one the line only touches or that
+    /// lies wholly on one side of it.
+    #[must_use]
+    pub fn crossed_at(&self, reach: f64) -> bool {
+        !self.outside
+            && self.span.is_some_and(|[near, far]| {
+                near < reach - self.tolerance && far > reach + self.tolerance
+            })
+    }
+
     /// The column with its nearer outline ([`Self::beside`]), where it has one.
     pub fn drawn_in(&self) -> Option<WallColumn> {
         self.beside.map(|box_corners| WallColumn {
@@ -1716,6 +1732,7 @@ fn half_space_column(
         round_walls,
         convex,
         into_walls,
+        span: None,
     }))
 }
 
@@ -2124,13 +2141,17 @@ pub fn plan(
             let tolerance = vertex::corner::xsect_tol_3d_of_brep(k, b).max(1e-6 * size.max(1.0));
             for chain in found {
                 // within the blend's reach of a picked edge of this face
-                let mut near = f64::INFINITY;
+                let (mut near, mut far) = (f64::INFINITY, 0.0_f64);
                 for &(g, _) in &chain {
                     for i in 0..=SAMPLES {
                         let p = edge_point(k, b, g, f64::from(i) / f64::from(SAMPLES))?;
+                        let mut from_edges = f64::INFINITY;
                         for &q in &on_face {
-                            near = near.min(edge_closest_point(k, b, q, p)?.closest.distance);
+                            from_edges =
+                                from_edges.min(edge_closest_point(k, b, q, p)?.closest.distance);
                         }
+                        near = near.min(from_edges);
+                        far = far.max(from_edges);
                     }
                 }
                 if near > REACH * size {
@@ -2201,6 +2222,7 @@ pub fn plan(
                     round_walls: Vec::new(),
                     convex: true,
                     into_walls: Vec::new(),
+                    span: Some([near, far]),
                 });
             }
             for Carried {
@@ -2235,6 +2257,7 @@ pub fn plan(
                     round_walls: Vec::new(),
                     convex: true,
                     into_walls: Vec::new(),
+                    span: None,
                 });
             }
         }
