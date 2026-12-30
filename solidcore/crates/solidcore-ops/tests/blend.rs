@@ -43246,6 +43246,94 @@ fn a_wide_round_over_a_short_boss_loses_nothing_of_itself() {
     }
 }
 
+/// #40086: the floor of a pocket whose corners are curves fitted to arcs of radius 2 (each a cubic
+/// in many short spans, as a pocket drawn along a curvature-continuous round's rim has), rounded
+/// at a radius that nearly fills them. The ball's contact points were found to 1e-12, but the
+/// walls' normals were read with more rounding than the solve's stop allows, so the round was
+/// refused, or built and could not be measured. The volume is the closed form's for the pocket
+/// with true arcs: the prism, and what the round leaves, `(1 - pi/4) r^2`, along the straight
+/// walls and turned about the corners' axes at its centroid's distance from them (Pappus). The
+/// fit is within 3e-9 of its arc. The first size built before.
+#[test]
+fn a_pocket_floor_is_rounded_up_to_the_radius_of_its_fitted_corners() {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let rc = 2.0_f64;
+    let tool = |spans: usize| {
+        let h = FRAC_PI_2 / spans as f64;
+        let mut profile = Vec::new();
+        for quarter in 0..4 {
+            let (sin, cos) = (f64::from(quarter) * FRAC_PI_2).sin_cos();
+            let at = |x: f64, y: f64| [x * cos - y * sin, x * sin + y * cos, 24.0];
+            profile.push(Curve::Line {
+                start: at(24.0, -22.0),
+                end: at(24.0, 22.0),
+            });
+            let (mut points, mut knots) = (vec![[24.0, 22.0]], vec![0.0; 4]);
+            for i in 0..spans {
+                let ((s0, c0), (s1, c1)) =
+                    ((i as f64 * h).sin_cos(), ((i + 1) as f64 * h).sin_cos());
+                let d = rc * h / 3.0;
+                points.push([22.0 + rc * c0 - d * s0, 22.0 + rc * s0 + d * c0]);
+                points.push([22.0 + rc * c1 + d * s1, 22.0 + rc * s1 - d * c1]);
+                let held = if i + 1 < spans { 2 } else { 4 };
+                knots.extend(std::iter::repeat_n(rc * (i + 1) as f64 * h, held));
+            }
+            points.push([22.0, 24.0]);
+            let points = points
+                .iter()
+                .map(|p| at(p[0], p[1]))
+                .map(|[x, y, z]| [x, y, z, 1.0])
+                .collect();
+            profile.push(Curve::Nurbs {
+                degree: 3,
+                points,
+                knots,
+            });
+        }
+        extrude(
+            &profile,
+            [0.0, 0.0, -1.0],
+            10.0,
+            0.0,
+            DraftCorner::Round,
+            true,
+        )
+        .unwrap()
+    };
+    for (spans, radii) in [(59, &[1.6, 1.97, 1.99][..]), (90, &[1.95, 1.98][..])] {
+        let block = make_box([-30.0, -30.0, 0.0], [60.0, 60.0, 24.0]).unwrap();
+        let pocket =
+            solidcore_ops::boolean::boolean(block, tool(spans), solidcore_ops::BooleanOp::Subtract)
+                .unwrap()
+                .unwrap();
+        let q = 22.0 + 2.0_f64.sqrt();
+        let floor = [
+            [0.0, -24.0],
+            [24.0, 0.0],
+            [0.0, 24.0],
+            [-24.0, 0.0],
+            [q, q],
+            [q, -q],
+            [-q, q],
+            [-q, -q],
+        ]
+        .map(|[x, y]| edge_at(&pocket, [x, y, 14.0]));
+        for &r in radii {
+            let what = format!("{spans} spans, radius {r}");
+            let b = pocket.copy().unwrap();
+            blend(&b, Blend::Round, &floor, &[r], &[], Corners::Filled)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!(b.check(CheckLevel::All).unwrap().is_valid(), "{what}");
+            let left = (1.0 - PI / 4.0) * r * r;
+            let centroid = (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI)) * r;
+            let prism = 60.0 * 60.0 * 24.0 - 10.0 * (48.0 * 48.0 - (4.0 - PI) * rc * rc);
+            let want = prism + left * (4.0 * 44.0 + 2.0 * PI * (rc - centroid));
+            let made = volume(&b);
+            assert!((made - want).abs() < 1e-5, "{what}: {made} for {want}");
+        }
+    }
+}
+
 /// [`stepped_block`] with a boss of radius 0.5 and `height` on its floor, its axis 1 from the
 /// wall.
 fn short_boss(height: f64) -> Body {

@@ -827,8 +827,16 @@ pub const STATION_ROUNDING_ULPS: f64 = 64.0;
 
 /// The Newton steps a station's solve takes at most: once with the supports' partials as their
 /// nets give them and, where those are spent and a support is a sphere, once more with the
-/// sphere's own ([`on_sphere`]).
+/// sphere's own ([`on_sphere`]); where the last step was at its rounding ([`STATION_SETTLED`]),
+/// once more with derivatives from the control points' differences.
 const STATION_STEPS: usize = 50;
+
+/// A last step this small, the residual within the tolerance, is no search for a root but the
+/// rounding about one (tangency-labs/solidcraft#40086): converging quadratically, the step after
+/// one of 1e-8 is about its square, 1e-16, under [`STATION_STEP`] by 1e4, so a solve that has not
+/// stopped is held off by the noise of what it reads. Without a root the steps stay as long as
+/// the square root of the gap (1e-6 for a gap of 1e-12), and the solve is refused as before.
+const STATION_SETTLED: f64 = 1.0e-8;
 
 /// The centre and radius of a support that is a sphere.
 fn sphere_of(s: &Surface) -> Option<(Vec3, f64)> {
@@ -972,6 +980,21 @@ pub fn surface_partials_pinned(
     lk: usize,
     sides: [i32; 2],
 ) -> Result<Partials<f64>> {
+    let spans = k.contact_readings().differenced();
+    surface_partials_by(k, s, uv, pin, lk, sides, spans)
+}
+
+/// [`surface_partials_pinned`], a NURBS face's derivatives from the differences of its control
+/// points on the spans `spans`.
+fn surface_partials_by(
+    k: &Kernel,
+    s: &Surface,
+    uv: Point2,
+    pin: Point2,
+    lk: usize,
+    sides: [i32; 2],
+    spans: DifferencedSpans,
+) -> Result<Partials<f64>> {
     if lk > MAX_K {
         return Err(SolidError::blend(
             OP,
@@ -992,15 +1015,7 @@ pub fn surface_partials_pinned(
         if lk > 0 && on_sliver_span(&n, ku, kv) {
             readings.note_sliver();
         }
-        return Ok(nurbs_partials_by(
-            &n,
-            readings.differenced(),
-            ku,
-            kv,
-            uv.x,
-            uv.y,
-            lk,
-        ));
+        return Ok(nurbs_partials_by(&n, spans, ku, kv, uv.x, uv.y, lk));
     }
     // Evaluate(crUV, lK, lK, lSideU >= 0, lSideV >= 0, TRUE, sD, FALSE): a side, the upper
     // interval of a parameter (FromLeft TRUE) or the lower one (c5b6bb7)
@@ -3095,7 +3110,8 @@ pub fn leader_series_sided(
 /// # Errors
 ///
 /// `SM_ERR` when Newton does not converge in 50 steps (50 more on a sphere's own normal, where a
-/// support is one), nor stands at its feet's rounding once they are spent ("the feet of a station
+/// support is one, and 50 more on derivatives from differences, where its steps only wander at
+/// their rounding), nor stands at its feet's rounding once they are spent ("the feet of a station
 /// did not converge"), the system is singular, or an evaluation fails.
 #[allow(clippy::too_many_arguments)]
 pub fn gn_solve_station(
@@ -3199,23 +3215,30 @@ fn solve_station_body(
     // (a side names a piece at the seed, on the knot line: every iterate keeps it)
     // `own`: a support that is a sphere with the sphere's own normal ([`on_sphere`])
     let spheres = [sphere_of(f0), sphere_of(f1)];
-    let partials_at = |x: &[f64; 4], order: usize, own: bool| -> Result<[Partials<f64>; 2]> {
+    // `spans`: the knot spans a spline support's derivatives are from differences on
+    let partials_at = |x: &[f64; 4],
+                       order: usize,
+                       own: bool,
+                       spans: DifferencedSpans|
+     -> Result<[Partials<f64>; 2]> {
         let mut pp = [
-            surface_partials_pinned(
+            surface_partials_by(
                 k,
                 f0,
                 Point2::new(x[0], x[1]),
                 Point2::new(pin[0], pin[1]),
                 order,
                 [sides[0], sides[1]],
+                spans,
             )?,
-            surface_partials_pinned(
+            surface_partials_by(
                 k,
                 f1,
                 Point2::new(x[2], x[3]),
                 Point2::new(pin[2], pin[3]),
                 order,
                 [sides[2], sides[3]],
+                spans,
             )?,
         ];
         if own {
@@ -3235,12 +3258,18 @@ fn solve_station_body(
     // the steps are spent on the nets' normals, and go on with a sphere's own (only then: a
     // station that meets a stop before keeps its feet)
     let mut own = false;
+    // and, where they only wander at their rounding ([`STATION_SETTLED`]), go on once more with
+    // every span's derivatives from differences (#40086). The basis functions' derivatives lose
+    // the difference of near control points on a short span, not a sliver only: the normal of a
+    // corner of radius 2 fitted in 59 spans leans by about 1e-12, and where the ball nearly fills
+    // the corner the feet move by many times that, for ever over both stops
+    let mut spans = k.contact_readings().differenced();
     let mut most = STATION_STEPS;
     // the last iteration's residual and step, for a station that does not converge
     let mut last: Option<(f64, f64)> = None;
     while it < most && !converged {
         *steps += 1;
-        let pp = partials_at(&x, 2, own)?;
+        let pp = partials_at(&x, 2, own, spans)?;
         let [p0, p1] = &pp;
         let (g, jac) = gn_linearize_ref([p0, p1], &x, &l, &t, r, side, law, rule)?;
         let mut b = [0.0_f64; 4];
@@ -3275,6 +3304,9 @@ fn solve_station_body(
             most += STATION_STEPS;
         } else if res <= tol && at_rounding([p0, p1], [move0, move1]) {
             converged = true;
+        } else if res <= tol && step <= STATION_SETTLED && spans != DifferencedSpans::Every {
+            spans = DifferencedSpans::Every;
+            most += STATION_STEPS;
         }
     }
     if !converged {
@@ -3291,7 +3323,7 @@ fn solve_station_body(
     }
 
     // the series, order by order: each coefficient of G is J x[i][k] plus the lower ones'
-    let pp = partials_at(&x, lk, own)?;
+    let pp = partials_at(&x, lk, own, spans)?;
     let [p0, p1] = &pp;
     let sys = GnSystem {
         p: [p0, p1],
