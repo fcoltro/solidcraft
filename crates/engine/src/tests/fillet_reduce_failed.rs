@@ -17,20 +17,32 @@ fn step_and_boss() -> Session {
     s
 }
 
-/// A round of 3 along the step's foot would swallow the boss, which fails the round but is no refusal
-/// as too large. With "reduce" it was refused all the same; it is now the largest that
-/// the boss still stands out of, just under 2.5. A round of `r` along the foot adds
-/// `(1 - pi / 4) r^2 * 40`, less the sliver of it (under 0.1) inside the boss.
+/// A round of 3 along the step's foot reaches past the middle of the boss, 2 from the step. It was
+/// refused for the boss, and with "reduce" made just under 2.5, the largest that stops short of the boss.
+/// It keeps the boss, so it is made at 3 either way: it adds `(1 - pi / 4) 3^2 * 40`, less what of that
+/// lies inside the boss, `3 - sqrt(9 - (3 - t)^2)` high at `t` from the step, over the boss's circle in
+/// strips across it.
 #[test]
-fn a_round_that_would_swallow_a_boss_is_reduced() {
+fn a_round_over_a_boss_is_not_reduced() {
     let mut s = step_and_boss();
     let plain = volume(&mut s);
     assert!((plain - 28_000.0 - PI / 2.0).abs() < 1e-6, "{plain}");
-    let exact = s.execute("solid.fillet", &json!({"edges": [[5, 10, 20]], "radius": 3}));
-    assert!(exact.is_err_and(|e| e.to_string().contains("round it smaller")), "as before without reduce");
-    run(&mut s, "solid.fillet", json!({"edges": [[5, 10, 20]], "radius": 3, "fit": "reduce"}));
-    let r = ((volume(&mut s) - plain) / (40.0 * (1.0 - PI / 4.0))).sqrt();
-    assert!((2.49..2.5).contains(&r), "rounded at {r}");
+    let strips = 20_000_u32;
+    let inside: f64 = (0..strips)
+        .map(|i| {
+            let half = PI * (f64::from(i) + 0.5) / f64::from(strips);
+            let t: f64 = 2.0 - 0.5 * half.det_cos();
+            let high = 3.0 - (9.0 - (3.0 - t) * (3.0 - t)).sqrt();
+            2.0 * 0.25 * half.det_sin() * half.det_sin() * high * PI / f64::from(strips)
+        })
+        .sum();
+    let want = (1.0 - PI / 4.0) * 9.0 * 40.0 - inside;
+    for params in [json!({"edges": [[5, 10, 20]], "radius": 3}), json!({"edges": [[5, 10, 20]], "radius": 3, "fit": "reduce"})] {
+        run(&mut s, "solid.fillet", params);
+        let added = volume(&mut s) - plain;
+        assert!((added - want).abs() < 1e-5, "{added} against {want}");
+        run(&mut s, "edit.undo", json!({}));
+    }
 }
 
 /// #43145, the part of #40184: an oval 12 high, a loft from it down to a circle of radius 10,

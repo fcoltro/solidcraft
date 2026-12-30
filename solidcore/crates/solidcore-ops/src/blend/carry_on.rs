@@ -15,6 +15,7 @@ use cad_geom::Aabb3;
 use solidcore::blend::carried_face::BehindOther;
 use solidcore_record::{Loop2, Plane, Region2, Vec2, Vec3};
 
+use super::band_features::{noting_chamfers_unwatched, with_chamfers_unwatched};
 use super::{CarriedFace, FillPastRim, Raised, RimBound};
 
 /// A boolean of [`CarryOnOps::boolean`].
@@ -553,7 +554,8 @@ pub fn blend_over_holes<O: CarryOnOps>(
         .filter(|(_, r)| !r.ledge)
         .map(|&(c, _)| *c)
         .collect();
-    match over_holes(ops, body, &faces, size, &blend) {
+    let unwatched = |on: &O::Body| with_chamfers_unwatched(|| blend(on));
+    match over_holes(ops, body, &faces, size, unwatched) {
         out @ Ok(OverHoles::No | OverHoles::Built(_)) => out,
         // over a hole that leans, past what covers it in part: made with the hole open, the blend is
         // open over all of the hole
@@ -824,9 +826,32 @@ fn opened<O: CarryOnOps>(
 /// erase the support change, so that face also gives way to the next. `Ok(None)` where no face builds
 /// and none failed at a later step.
 ///
+/// A chamfer beside a pin or a hole with which none builds is made once more with it kept in the fill
+/// ([`super::band_features`]).
+///
 /// # Errors
 /// The first face's failed step, where every face failed and one did so at a later step.
 pub fn carry_on<O: CarryOnOps>(
+    ops: &O,
+    body: &O::Body,
+    found: &[CarriedFace],
+    size: f64,
+    past_turn: PastTurn,
+    blend: impl Fn(&O::Body) -> Result<O::Body, O::Error>,
+) -> Result<Option<Carried<O::Body>>, StepFailure<O::Error>> {
+    let made = || carried_on(ops, body, found, size, past_turn, &blend);
+    let (first, unwatched) = noting_chamfers_unwatched(made);
+    if !unwatched || matches!(first, Ok(Some(_))) {
+        return first;
+    }
+    match made() {
+        Ok(Some(kept)) => Ok(Some(kept)),
+        _ => first,
+    }
+}
+
+/// The steps of [`carry_on`].
+fn carried_on<O: CarryOnOps>(
     ops: &O,
     body: &O::Body,
     found: &[CarriedFace],
@@ -1054,6 +1079,7 @@ pub fn carry_on_loop<O: CarryOnOps>(
     size: f64,
     blend: impl Fn(&O::Body) -> Result<O::Body, O::Error>,
 ) -> Result<Option<O::Body>, StepFailure<O::Error>> {
+    let blend = |on: &O::Body| with_chamfers_unwatched(|| blend(on));
     let plane = Plane {
         origin: v(plan.origin),
         x: v(plan.x),
@@ -1136,6 +1162,7 @@ pub fn fill_past_rim<O: CarryOnOps>(
     plan: &FillPastRim,
     blend: impl Fn(&O::Body) -> Result<O::Body, O::Error>,
 ) -> Result<Option<O::Body>, StepFailure<O::Error>> {
+    let blend = |on: &O::Body| with_chamfers_unwatched(|| blend(on));
     let bool_op = |what: &'static str,
                    a: &O::Body,
                    b: &O::Body,

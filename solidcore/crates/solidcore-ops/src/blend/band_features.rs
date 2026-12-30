@@ -32,12 +32,14 @@
 //!
 //! A boss or a hole lost whole under a concave edge's band is kept the same way: the round is made
 //! once more with every feature kept in its fill, a hole going on up through it, and refused only
-//! where that fails or loses one too.
+//! where that fails or loses one too. A chamfer covers a boss with the hole in its top where that hole
+//! ends inside the boss.
 //!
 //! Only rounds of one size along each edge (constant radius, chord length, and
 //! curvature-continuous, solidcraft#36692) without setbacks or edge turns, and chamfers, are
-//! watched, and only when an island reaches into a band. Every one that keeps its islands is as
-//! before.
+//! watched, and only when an island reaches into a band. The chamfer of a carried-on body
+//! ([`super::carry_on()`]) is not at first: the body as it was, which its fill is joined to, has them
+//! all. Only where nothing is built so is it made again, watched, with them kept in its fill. Every one that keeps its islands is as before.
 
 use std::cell::Cell;
 
@@ -68,6 +70,23 @@ pub enum BandFeatureKind {
 thread_local! {
     /// [`with_bores_unread`] is running on this thread.
     static BORES_UNREAD: Cell<bool> = const { Cell::new(false) };
+    /// [`with_chamfers_unwatched`] is running on this thread.
+    static CHAMFERS_UNWATCHED: Cell<bool> = const { Cell::new(false) };
+    /// Whether it left a chamfer unwatched beside whose edge something may stand.
+    static LEFT_UNWATCHED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sets `flag` on this thread while `f` runs.
+fn flagged<T>(flag: &'static std::thread::LocalKey<Cell<bool>>, f: impl FnOnce() -> T) -> T {
+    struct Restore(&'static std::thread::LocalKey<Cell<bool>>, bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.1;
+            self.0.with(|c| c.set(before));
+        }
+    }
+    let _restore = Restore(flag, flag.with(|c| c.replace(true)));
+    f()
 }
 
 /// `f`, with a round it makes that fills a hole in a boss's top built all the same, and one that
@@ -76,15 +95,22 @@ thread_local! {
 /// For the round of [`super::carry_on()`], which opens the bores through a tube again: the caller
 /// reads the finished body for them ([`lost_beside`]).
 pub fn with_bores_unread<T>(f: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let before = self.0;
-            BORES_UNREAD.with(|c| c.set(before));
-        }
-    }
-    let _restore = Restore(BORES_UNREAD.with(|c| c.replace(true)));
-    f()
+    flagged(&BORES_UNREAD, f)
+}
+
+/// `f`, with no chamfer it makes watched for what it loses. For the blend of a carried-on or a
+/// closed-up body ([`super::carry_on()`], [`super::blend_over_holes`]): only the material it adds is
+/// taken, cut open over the holes and joined to the body as it was, which has them all.
+pub(super) fn with_chamfers_unwatched<T>(f: impl FnOnce() -> T) -> T {
+    flagged(&CHAMFERS_UNWATCHED, f)
+}
+
+/// [`with_chamfers_unwatched`], and whether a chamfer was left unwatched whose faces hold more than
+/// a plain face's boundary: only such a one can come out otherwise where it is watched.
+pub(super) fn noting_chamfers_unwatched<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    let before = LEFT_UNWATCHED.with(|c| c.replace(false));
+    let made = with_chamfers_unwatched(f);
+    (made, LEFT_UNWATCHED.with(|c| c.replace(before)))
 }
 
 /// Whether [`with_bores_unread`] is running on this thread.
@@ -107,6 +133,11 @@ pub(super) enum Band<'a> {
 }
 
 impl Band<'_> {
+    /// Whether it is a chamfer's.
+    fn chamfer(self) -> bool {
+        matches!(self, Self::Chamfer(_) | Self::Sides(..))
+    }
+
     /// The radius of the ball whose band on the faces of `e`, the blend's edge number `i`, is this
     /// one's, or the wider of its two.
     fn radius(self, k: &Kernel, b: &mut Brep, e: EdgeId, i: usize) -> solidcore::Result<f64> {
@@ -379,8 +410,8 @@ fn pitted(made: &Body, watch: &Watch) -> Result<Option<Watched>> {
 /// back ([`self`]), and is refused the same way where that join fails. Where a boss or a hole is lost whole,
 /// or a hole in a boss's top is, the round is made again keeping what stands in its fill, and refused
 /// where that fails or loses one too; under [`with_bores_unread`] a lost island is refused at
-/// once, and a hole lost in a boss alone lets the round stand. A probe read On, or one that cannot be read, keeps the round as main makes
-/// it. Otherwise the round stands, its refusal included, and `body` holds it, installed only if
+/// once, and a hole lost in a boss alone lets the round stand, as it does a chamfer. A probe read
+/// On, or one that cannot be read, keeps the round as main makes it. Otherwise the round stands, its refusal included, and `body` holds it, installed only if
 /// nothing changed it since the search began ([`Error::ChangedMeanwhile`]).
 ///
 /// # Errors
@@ -409,6 +440,10 @@ pub(super) fn round_over(
         })
     });
     if !inner {
+        return Ok(None);
+    }
+    if band.chamfer() && CHAMFERS_UNWATCHED.with(Cell::get) {
+        LEFT_UNWATCHED.with(|c| c.set(true));
         return Ok(None);
     }
     // the search may fail where the blend would not: then the blend is made as before
@@ -465,9 +500,10 @@ pub(super) fn round_over(
     {
         return Err(refused(w));
     }
-    if bores_unread {
-        gone.retain(|w| w.part != Part::Bore);
-    }
+    // a chamfer covers a boss with the hole in its top where that ends inside the boss
+    let covers = bores_unread || band.chamfer();
+    let counts = |w: &Watched| !(covers && w.part == Part::Bore);
+    gone.retain(counts);
     // a boss, or a hole in the face or in a boss: the round once more with what stands in its fill kept
     if let Some(w) = gone.iter().find(|w| w.part != Part::Piece).copied() {
         if bores_unread {
@@ -486,6 +522,7 @@ pub(super) fn round_over(
             Err(_) => return Err(refused(&w)),
         };
         gone = lost(&kept, &watch)?;
+        gone.retain(counts);
         if gone.iter().any(|w| w.part != Part::Piece) {
             return Err(refused(&w));
         }
@@ -495,13 +532,7 @@ pub(super) fn round_over(
     let plain = match gone.first() {
         None => plain,
         Some(w) => match give_back(&copy, &plain, &mut made.made, options)? {
-            Some(joined)
-                if lost(&joined, &watch)?
-                    .iter()
-                    .all(|w| bores_unread && w.part == Part::Bore) =>
-            {
-                joined
-            }
+            Some(joined) if !lost(&joined, &watch)?.iter().any(counts) => joined,
             _ => return Err(refused(w)),
         },
     };

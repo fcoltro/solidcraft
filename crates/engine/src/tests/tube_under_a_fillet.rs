@@ -805,11 +805,34 @@ fn only_a_plain_fillet_rolls_on_over_a_hole_in_a_low_step_s_wall() {
 }
 
 /// The same step longer than the plate, and a pin or a block 20 high on the floor beside it. A chamfer
-/// that rolls on over the top round takes away what stands out of it: the pin was gone from the part,
-/// with no message, where the chamfer cut off at the end of the flat wall had kept it. It is refused, as
-/// the rounds beside such a pin are, and the part stays as it was, 20 high.
+/// that rolls on over the top round took away what stands out of it: the pin was gone from the part,
+/// with no message, and the chamfer was refused after that. It keeps the pin: it adds its section, as
+/// long as the plate, less what of it lies inside the pin.
+///
+/// By hand: the ball of the chamfer's size touches the floor `c` from the wall and the top round at the
+/// angle u ([`rolled_ball`]), and the chamfer is the straight line between those two contacts.
 #[test]
 fn a_chamfer_at_the_foot_of_a_low_step_takes_no_pin_away() {
+    let by_hand = |r: f64, stands: &serde_json::Value| {
+        let (c, u) = rolled_ball(r);
+        let (deep, high) = (3.0 - 3.0 * u.det_cos(), 5.0 + 3.0 * u.det_sin());
+        let top = |from_wall: f64| (c - from_wall).max(0.0) / (c + deep) * high;
+        // in front of the wall a triangle; over the top round one less the round's own 5 and arc
+        let over = ((top(0.0) + high) / 2.0 - 5.0) * deep - (4.5 * u - 2.25 * (2.0 * u).det_sin());
+        let section = c * top(0.0) / 2.0 + over;
+        // the pin's or block's middle is 3 from the wall
+        let strips = 20_000_u32;
+        let inside: f64 = (0..strips)
+            .map(|i| {
+                let at = 2.0 * (f64::from(i) + 0.5) / f64::from(strips) - 1.0;
+                match stands["radius"].as_f64() {
+                    Some(pin) => top(3.0 + pin * at) * 2.0 * pin * pin * (1.0 - at * at).sqrt() * 2.0 / f64::from(strips),
+                    None => top(3.0 + at) * 4.0 * 2.0 / f64::from(strips),
+                }
+            })
+            .sum();
+        30.0 * section - inside
+    };
     for stands in [json!({"radius": 1}), json!({"radius": 0.3}), json!({"length": 4, "width": 2})] {
         for ends in [[-3.0, 33.0], [0.0, 33.0]] {
             let mut s = step_with_a_round_top(ends);
@@ -827,10 +850,41 @@ fn a_chamfer_at_the_foot_of_a_low_step_takes_no_pin_away() {
             let before = volume(&mut s);
             for distance in [5.1, 5.75, 6.75] {
                 let what = format!("{distance} beside {stands}, the step from {ends:?}");
-                let chamfer = json!({"edges": [[5, 14, 0]], "distance": distance});
-                assert!(s.execute("solid.chamfer", &chamfer).is_err(), "{what}: adds {}", volume(&mut s) - before);
-                assert!((volume(&mut s) - before).abs() < 1e-9, "{what}: the part is as it was");
+                run(&mut s, "solid.chamfer", json!({"edges": [[5, 14, 0]], "distance": distance}));
+                let (added, want) = (volume(&mut s) - before, by_hand(distance, &stands));
+                assert!((added - want).abs() < 1e-4, "{what}: adds {added} against {want}");
+                run(&mut s, "edit.undo", json!({}));
             }
+        }
+    }
+}
+
+/// A chamfer at the foot of a step 4 high keeps a pin or a hole in the plate or in the step, 2 from the
+/// foot: the part is the one with the chamfer made first and the pin or hole after it. That holds below
+/// the step's top (3.5) and past it (5 and 6), where the chamfer is made with the plate carried on. Below
+/// it, the pin and the holes that end in the part were gone, with no message.
+#[test]
+fn a_chamfer_beside_a_low_step_keeps_a_pin_or_a_hole_in_its_band() {
+    let cylinder = |base: [f64; 3], axis: [f64; 3], height: f64, operation: &str| {
+        ("solid.cylinder", json!({"base": base, "axis": axis, "radius": 0.6, "height": height, "operation": operation, "targets": ["B"]}))
+    };
+    let part = [
+        ("solid.box", json!({"corner": [0, -14, -10], "length": 30, "width": 30, "height": 10, "body_name": "B"})),
+        ("solid.box", json!({"corner": [0, 0, 0], "length": 30, "width": 16, "height": 4, "operation": "join", "targets": ["B"]})),
+    ];
+    let (up, back) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    for (what, feature) in [
+        ("a pin", cylinder([15.0, -2.0, -4.0], up, 20.0, "join")),
+        ("a hole through the plate", cylinder([15.0, -2.0, -20.0], up, 40.0, "cut")),
+        ("a hole 4 deep in the plate", cylinder([15.0, -2.0, -4.0], up, 40.0, "cut")),
+        ("a hole through the step", cylinder([15.0, -13.0, 2.0], back, 40.0, "cut")),
+        ("a hole 5 deep in the step", cylinder([15.0, -13.0, 2.0], back, 18.0, "cut")),
+    ] {
+        for distance in [3.5, 5.0, 6.0] {
+            let chamfer = ("solid.chamfer", json!({"edges": [[5, 0, 0]], "distance": distance}));
+            let made = [[feature.clone(), chamfer.clone()], [chamfer, feature.clone()]]
+                .map(|steps| built(&[part.to_vec(), steps.to_vec()].concat()).unwrap_or_else(|e| panic!("{what}, {distance}: {e}")));
+            assert!((made[0] - made[1]).abs() < 1e-6, "{what}, {distance}: {made:?}");
         }
     }
 }
@@ -1875,18 +1929,20 @@ fn a_blend_a_hole_in_a_low_wall_stops_says_to_make_the_hole_after_it() {
     built(&[step_with_a_flat_wall(0.0, true), vec![under]].concat()).unwrap();
 }
 
-/// Where no hole is in the way of such a blend, its refusal is the one it was: a pin on the plate is no
-/// hole, nor is the gap under a step that runs past its plate. Such a step has no chamfer of 5.001 mm with
+/// Where no hole is in the way of such a blend, its refusal is the one it was: the gap under a step that
+/// runs past its plate is no hole. A pin on the plate stops no chamfer: it stands out of it. Such a step has no chamfer of 5.001 mm with
 /// or without a hole: nobody is told to make the hole after it, and no size is named, for the 3.399 mm under it is not the largest.
 #[test]
 fn a_blend_past_a_low_wall_names_no_hole_that_is_not_in_its_way() {
     let pin = ("solid.cylinder", json!({"radius": 0.5, "height": 20, "base": [17, -3, 0], "axis": [0, 0, 1], "operation": "join", "targets": ["B"]}));
     let chamfer = |d: f64| ("solid.chamfer", json!({"edges": [[5, 0, 0]], "distance": d}));
     let refusal = |steps: &[(&str, serde_json::Value)]| built(steps).unwrap_err().to_string();
-    for steps in [vec![pin, chamfer(5.5)], vec![chamfer(5.001)]] {
-        let refused = refusal(&[step_with_a_flat_wall(3.0, false), steps].concat());
-        assert!(!refused.contains("hole") && refused.contains("the largest distance that fits is 5 mm"), "{refused}");
-    }
+    let refused = refusal(&[step_with_a_flat_wall(3.0, false), vec![chamfer(5.001)]].concat());
+    assert!(!refused.contains("hole") && refused.contains("the largest distance that fits is 5 mm"), "{refused}");
+    // the pin joined after the chamfer leaves the same part
+    let made =
+        [[pin.clone(), chamfer(5.5)], [chamfer(5.5), pin]].map(|steps| built(&[step_with_a_flat_wall(3.0, false), steps.to_vec()].concat()).unwrap());
+    assert!((made[0] - made[1]).abs() < 1e-5, "{made:?}");
     let refused = refusal(&[step_with_a_flat_wall(3.0, true), vec![chamfer(5.001)]].concat());
     assert!(refused.ends_with("the chamfer does not build at this size beside the hole at (17.000, 0.000, 3.000)"), "{refused}");
     // a pin 1 in radius that touches the end of the plate's flat, 5 in front of the step, stops both of
