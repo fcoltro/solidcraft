@@ -461,6 +461,11 @@ pub struct ContactReadings {
     differenced: Option<DifferencedSpans>,
     /// Whether one of them was on a sliver span.
     on_sliver: Arc<AtomicBool>,
+    /// Whether a station whose feet only wander at their rounding is left as not converged
+    /// ([`Self::leaving_feet_unsettled`]); `None` where no blend has said so.
+    unsettled: Option<bool>,
+    /// Whether one was left so.
+    left_unsettled: Arc<AtomicBool>,
     /// Whether an offset keeps its edges whole where two faces touch
     /// ([`Self::keeping_edges_whole`]).
     edges_whole: bool,
@@ -1390,6 +1395,43 @@ impl ContactReadings {
     #[must_use]
     pub const fn says_differenced(&self) -> bool {
         self.differenced.is_some()
+    }
+
+    /// These readings with a station whose feet were found, but whose steps only wander at their
+    /// rounding, left as not converged (`unsettled`), noting into a record of their own whether one
+    /// was ([`Self::left_feet_unsettled`]), or solved once more by the differences of the control
+    /// points, as it is where nothing says so (not upstream, tangency-labs/solidcraft#40086).
+    #[must_use]
+    pub fn leaving_feet_unsettled(&self, unsettled: bool) -> Self {
+        Self {
+            unsettled: Some(unsettled),
+            left_unsettled: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    /// Whether such a station is left as not converged.
+    #[must_use]
+    pub fn leaves_feet_unsettled(&self) -> bool {
+        self.unsettled == Some(true)
+    }
+
+    /// Whether these are from [`Self::leaving_feet_unsettled`]: a blend tried so, or one it is made
+    /// of.
+    #[must_use]
+    pub const fn says_unsettled(&self) -> bool {
+        self.unsettled.is_some()
+    }
+
+    /// Notes that a station was left so.
+    pub fn note_feet_unsettled(&self) {
+        self.left_unsettled.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a station was left so.
+    #[must_use]
+    pub fn left_feet_unsettled(&self) -> bool {
+        self.left_unsettled.load(Ordering::Relaxed)
     }
 
     /// Notes that a station was on a sliver span.

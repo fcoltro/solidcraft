@@ -4898,7 +4898,10 @@ fn blend_impl(
             },
         )
     };
-    let made = if kind == Blend::Chamfer {
+    let made = or_with_feet_settled(body, || {
+        if kind != Blend::Chamfer {
+            return then_at_end_rims(tried, ends_the_work);
+        }
         // a chamfer beside a sliver of a spline face's knots, refused in all these ways: some build
         // only with that face's derivatives from the basis functions there too
         // (tangency-labs/solidcraft#40024)
@@ -4908,9 +4911,7 @@ fn blend_impl(
             |_, sliver| sliver,
             || then_at_end_rims(tried, ends_the_work),
         )
-    } else {
-        then_at_end_rims(tried, ends_the_work)
-    };
+    });
     if wider && made.is_ok() && FAR_EDGES_KEPT.with(std::cell::Cell::get) == kept_at.get() {
         CHAMFERS_CUT_PAST.with(|n| n.set(n.get().wrapping_add(1)));
     }
@@ -16218,10 +16219,12 @@ fn chamfer_sides_impl(
 ) -> Result<()> {
     let build = |body: &Body, order: Option<&crate::Order>, distance| {
         let turns = TurnsNoted::from_here();
-        let made = or_with_trace_ends_closed(|| {
-            chamfer_sides_tried(
-                body, order, edges, along, distance, second, contract, in_turn,
-            )
+        let made = or_with_feet_settled(body, || {
+            or_with_trace_ends_closed(|| {
+                chamfer_sides_tried(
+                    body, order, edges, along, distance, second, contract, in_turn,
+                )
+            })
         });
         turns.or_refused_as_its_turns(made)
     };
@@ -17966,7 +17969,54 @@ fn divided_where_refused_as_one<T>(
 /// Those of `attempt`, and of the first try where both are refused.
 fn or_with_differences<T>(body: &Body, attempt: impl Fn() -> Result<T>) -> Result<T> {
     let closes = |e: &Error, _: bool| matches!(e, Error::LawCornerWhereItCloses { .. });
-    or_differenced_otherwise(body, DifferencedSpans::Every, closes, attempt)
+    or_with_feet_settled(body, || {
+        or_differenced_otherwise(body, DifferencedSpans::Every, closes, &attempt)
+    })
+}
+
+/// `attempt`, a blend of `body`, and where it is refused with a contact of its ball found but not
+/// settled, its last steps wandering at the rounding of a fitted face's normals, once more with those
+/// settled by that face's control points' differences (tangency-labs/solidcraft#40086): the floor of a
+/// pocket whose corners are fitted curves, rounded at nearly their radius. A blend that builds the
+/// first way is not touched: some build only where such a contact is refused and another way taken, a
+/// chamfer across the open end of a shelled ring for one (#39082). Nor is a size too large for the
+/// faces tried again: that refusal is proved, and is to come early (tangency-labs/solidcraft#36674).
+/// Where the second try is refused too, the first refusal is the answer. A blend that is part of one tried so is not tried again on
+/// its own, and a size only tried to see what fits is tried once.
+///
+/// # Errors
+/// Those of `attempt`; a cancellation, a stop for fuel or a body changed meanwhile at once.
+fn or_with_feet_settled<T>(body: &Body, attempt: impl Fn() -> Result<T>) -> Result<T> {
+    if crate::session::says_feet_unsettled() {
+        return attempt();
+    }
+    let edits = body.edits_now();
+    let (made, unsettled) = crate::session::leaving_feet_unsettled(true, &attempt);
+    let refused = match made {
+        Err(
+            e @ (Error::Cancelled
+            | Error::OutOfFuel { .. }
+            | Error::ChangedMeanwhile
+            | Error::Argument
+            | Error::TooLarge { .. }),
+        ) => return Err(e),
+        Err(e) if unsettled && !estimated_sizes() => e,
+        made => return made,
+    };
+    let (note, failed) = (crate::session::note(), crate::session::failed_so_far());
+    match crate::attempts::run("ops.blend.feet_settled", || {
+        crate::body::expecting_unchanged(body, edits, || {
+            crate::session::leaving_feet_unsettled(false, &attempt).0
+        })
+    }) {
+        Ok(made) => Ok(made),
+        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile)) => Err(e),
+        Err(_) => {
+            crate::session::note_back(note);
+            crate::session::failure_back(failed);
+            Err(refused)
+        }
+    }
 }
 
 /// `attempt`, a blend of `body`, and where it is refused and `again` says so, given the refusal and

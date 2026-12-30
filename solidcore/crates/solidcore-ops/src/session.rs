@@ -812,6 +812,20 @@ pub(crate) fn differencing<T>(spans: DifferencedSpans, f: impl FnOnce() -> T) ->
     (answer, readings.met_sliver())
 }
 
+/// Whether this thread is in a blend that [`leaving_feet_unsettled`] runs.
+pub(crate) fn says_feet_unsettled() -> bool {
+    CONTACTS.with(|c| c.borrow().says_unsettled())
+}
+
+/// Runs `f` with a station of this thread's blends whose feet only wander at their rounding left as
+/// not converged, or not (`unsettled`; [`ContactReadings::leaving_feet_unsettled`]): its answer, and
+/// whether one was left so.
+pub(crate) fn leaving_feet_unsettled<T>(unsettled: bool, f: impl FnOnce() -> T) -> (T, bool) {
+    let readings = CONTACTS.with(|c| c.borrow().leaving_feet_unsettled(unsettled));
+    let answer = reading_contacts(readings.clone(), f);
+    (answer, readings.left_feet_unsettled())
+}
+
 /// `attempt`, an operation that reads its bodies or puts them back when it is refused, done once
 /// more without the plane's crossings that a curve's solve left out ([`AddedCrossings`],
 /// tangency-labs/solidcraft#36862) where it was refused after some were added; what it answers then

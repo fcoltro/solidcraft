@@ -828,7 +828,8 @@ pub const STATION_ROUNDING_ULPS: f64 = 64.0;
 /// The Newton steps a station's solve takes at most: once with the supports' partials as their
 /// nets give them and, where those are spent and a support is a sphere, once more with the
 /// sphere's own ([`on_sphere`]); where the last step was at its rounding ([`STATION_SETTLED`]),
-/// once more with derivatives from the control points' differences.
+/// once more with derivatives from the control points' differences, but in a blend's first try
+/// ([`ContactReadings::leaving_feet_unsettled`](crate::kernel::ContactReadings::leaving_feet_unsettled)).
 const STATION_STEPS: usize = 50;
 
 /// A last step this small, the residual within the tolerance, is no search for a root but the
@@ -3305,8 +3306,12 @@ fn solve_station_body(
         } else if res <= tol && at_rounding([p0, p1], [move0, move1]) {
             converged = true;
         } else if res <= tol && step <= STATION_SETTLED && spans != DifferencedSpans::Every {
-            spans = DifferencedSpans::Every;
-            most += STATION_STEPS;
+            if k.contact_readings().leaves_feet_unsettled() {
+                k.contact_readings().note_feet_unsettled();
+            } else {
+                spans = DifferencedSpans::Every;
+                most += STATION_STEPS;
+            }
         }
     }
     if !converged {
