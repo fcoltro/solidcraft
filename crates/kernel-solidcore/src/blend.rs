@@ -4720,6 +4720,62 @@ mod tests {
         crate::boolean(&body, &cut, crate::BoolOp::Cut).unwrap().unwrap()
     }
 
+    /// A flange level with the top of a wall, 4 rounded under it, and a larger round at its side, in the
+    /// corner between that and the wall (#36931). The round ends where the corner does, at the foot of
+    /// the round under the flange, whether the flange is plain, has a hole in it near the corner, or is
+    /// narrower than the round needs behind it. Beside a hole and on a narrow flange it ran on down the
+    /// whole wall. Over the flange it adds its section's corner, and under it that corner as far out as
+    /// the round there reaches.
+    #[test]
+    fn a_round_beside_a_flange_ends_at_the_round_under_it() {
+        use solidcore_record::{Loop2, Plane, Region2, Vec2};
+        let solid = |from: f64, to: f64, outer: Loop2| {
+            let foot = Plane { origin: Vec3::new(0.0, 0.0, from), x: Vec3::X, y: Vec3::new(0.0, 1.0, 0.0) };
+            crate::extrude(&foot, &[Region2 { outer, holes: vec![] }], 0.0, to - from).unwrap().remove(0)
+        };
+        let block = |x: [f64; 2], y: [f64; 2], z: [f64; 2]| {
+            let corners = [[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]].map(|[x, y]| Vec2::new(x, y));
+            solid(z[0], z[1], Loop2::polygon(&corners))
+        };
+        let under = 4.0_f64;
+        for (thick, wide, hole, r) in [
+            (6.0_f64, 40.0, None, 6.0_f64),
+            (6.0, 40.0, Some([10.0, 10.0, 2.5]), 6.0),
+            (15.0, 40.0, Some([20.0, 13.0, 1.0]), 6.0),
+            (6.0, 40.0, Some([10.0, 12.0, 1.0]), 5.0),
+            (6.0, 11.0, None, 6.0),
+            (6.0, 5.0, None, 6.0),
+        ] {
+            let what = format!("{thick} thick, {wide} wide, hole {hole:?}, round {r}");
+            let wall = block([-10.0, 0.0], [-35.0, 35.0], [-40.0, thick]);
+            let mut body = crate::boolean(&wall, &block([0.0, 30.0], [20.0 - wide, 20.0], [0.0, thick]), crate::BoolOp::Union).unwrap().unwrap();
+            if let Some([x, y, radius]) = hole {
+                body = crate::boolean(&body, &solid(-1.0, thick + 1.0, Loop2::circle(Vec2::new(x, y), radius)), crate::BoolOp::Cut).unwrap().unwrap();
+            }
+            let body = fillet_removing(&body, &[Vec3::new(0.0, 20.0 - 0.45 * wide, 0.0)], under, FilletTurn::Mitre).unwrap().0;
+            let before = crate::measure(&body).unwrap().volume;
+            // the round's section out to `x` from the wall
+            let corner = |x: f64| {
+                let swept = |u: f64| 0.5 * (u * (r * r - u * u).max(0.0).sqrt() + r * r * (u / r).min(1.0).det_asin());
+                r * x - (swept(r) - swept(r - x))
+            };
+            let steps = 20_000_u32;
+            let below: f64 = (0..steps)
+                .map(|i| {
+                    let up = under * (f64::from(i) + 0.5) / f64::from(steps);
+                    corner(under - (under * under - up * up).sqrt()) * under / f64::from(steps)
+                })
+                .sum();
+            let want = corner(r) * thick + below;
+            let (made, _) =
+                fillet_removing(&body, &[Vec3::new(0.0, 20.0, 0.5 * thick)], r, FilletTurn::Mitre).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let m = crate::measure(&made).unwrap();
+            assert!((m.volume - before - want).abs() < 1e-5 * want, "{what}: added {} for {want}", m.volume - before);
+            assert_eq!(m.shells, 1, "{what}");
+            assert!(crate::validity(&made).ok(), "{what}");
+        }
+    }
+
     /// The boss's concave base edge on the rounded plate: rounded 5 (its contact line on the
     /// plate's front face stays short of x 32.5, where the face's top edge turns into the r16
     /// corner's arc) SMLib builds it; rounded 6 and 8 the line runs past there and SMLib

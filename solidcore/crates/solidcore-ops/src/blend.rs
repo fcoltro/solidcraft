@@ -16639,7 +16639,9 @@ fn solids_and_shells(body: &Body) -> Result<(usize, usize)> {
 
 /// The air behind the fill, before selecting its connected pieces.
 /// Use a uniform slab where available. Otherwise move the edge's two
-/// faces out to find their backing.
+/// faces out to find their backing. A face that goes on past an end of
+/// the edge where the other does not is no backing
+/// ([`solidcore::blend::run_out::RunOut::backs_run_on`]).
 ///
 /// # Errors
 /// Cancellation and fuel exhaustion pass through. Other slab failures
@@ -16649,15 +16651,26 @@ fn backed_fill(
     prism: &Prism,
     p: &solidcore::blend::run_out::RunOut,
 ) -> Result<Option<Body>> {
-    match prism_slab(original, p, p.backing_slabs())? {
+    let runs_on = measure_body("backed_fill", original, |k, b| {
+        Ok(Ok(p.backs_run_on(k, b)?))
+    });
+    // ends that cannot be read say nothing against a backing
+    let runs_on = match runs_on.and_then(|known| known) {
+        Ok(runs_on) => runs_on,
+        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
+        Err(_) => [false; 2],
+    };
+    let slabs = p.backing_slabs().into_iter().zip(runs_on);
+    let slabs = slabs.filter_map(|(slab, on)| (!on).then_some(slab));
+    match prism_slab(original, p, slabs.collect())? {
         // a slab fill that fails is no backing: the faces moved out are, as where there is no
         // such slab, unless the work was stopped
         Some((slab, behind)) => match slab_fill(prism, &slab, behind, p) {
             Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => Err(e),
-            Err(_) => moved_faces_fill(original, prism, p),
+            Err(_) => moved_faces_fill(original, prism, p, runs_on),
             Ok(fill) => Ok(fill),
         },
-        None => moved_faces_fill(original, prism, p),
+        None => moved_faces_fill(original, prism, p, runs_on),
     }
 }
 
@@ -16667,7 +16680,8 @@ fn backed_fill(
 /// (tangency-labs/solidcraft#38494,
 /// [`solidcore::blend::run_out::RunOut::backs_close_an_opening`]): the face the opening is cut
 /// into backs the fill alone, by the part just behind it where that is a uniform prism
-/// ([`solidcore::blend::run_out::RunOut::shallow_backing_slabs`]).
+/// ([`solidcore::blend::run_out::RunOut::shallow_backing_slabs`]). So does the other face of one that
+/// `runs_on` past an end of the edge, unless it closes such an opening.
 ///
 /// # Errors
 /// The kernel's errors from the moves, the prism and the booleans; the work stopped as the ends
@@ -16676,6 +16690,7 @@ fn moved_faces_fill(
     out: &Body,
     prism: &Prism,
     p: &solidcore::blend::run_out::RunOut,
+    runs_on: [bool; 2],
 ) -> Result<Option<Body>> {
     let closes = measure_body("moved_faces_fill", out, |k, b| {
         Ok(Ok(p.backs_close_an_opening(k, b)?))
@@ -16685,6 +16700,11 @@ fn moved_faces_fill(
         Ok(closes) => closes,
         Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
         Err(_) => [false; 2],
+    };
+    let closes = if closes == [false; 2] {
+        runs_on
+    } else {
+        closes
     };
     // the face such an opening is cut into carries its walls on: where the part just behind it is
     // a uniform prism only as deep as the blend needs, the fill is backed by that alone

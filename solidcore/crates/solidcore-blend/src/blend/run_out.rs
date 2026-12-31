@@ -906,6 +906,51 @@ impl RunOut {
         Ok(closes)
     }
 
+    /// Whether each of a concave edge's two faces, in the order of [`RunOut::backs`], goes on along
+    /// the edge's line past an end where the other does not (tangency-labs/solidcraft#36931): the
+    /// wall a flange stands on, below the flange. What ends the other face there ends the fill, and
+    /// only a backing made of that other face shows it: moved out, the one that goes on would back
+    /// the fill as far as it goes, down the whole wall. None where both go on past one end, or each
+    /// past another: neither backing is then the only one.
+    ///
+    /// Read a hundredth of the blend's reach past the ends of the picks the fill can run through, on
+    /// any face there that looks the way the edge's does.
+    ///
+    /// # Errors
+    /// Those of finding a point on the faces and of their normals.
+    pub fn backs_run_on(&self, k: &Kernel, b: &mut Brep) -> Result<[bool; 2]> {
+        let slabs = self.backing_slabs();
+        let [Some(first), Some(second)] = [slabs.first(), slabs.get(1)]
+            .map(|s| s.and_then(|s| s.x.cross(s.y).length_and_unit().map(|(_, n)| n)))
+        else {
+            return Ok([false; 2]);
+        };
+        let along = self.x.cross(self.y);
+        let [from, to] = self.run;
+        let step = 0.01 * self.reach;
+        let mut on = [false; 2];
+        for t in [from - step, to + step] {
+            let past = self.origin + along * t;
+            let mut goes_on = [false; 2];
+            for f in b.face_list().to_vec() {
+                if point_on_face(k, b, f, past, self.tolerance)?.is_none() {
+                    continue;
+                }
+                let Some(out) = face_normal_at(k, b, f, past, self.tolerance)? else {
+                    continue;
+                };
+                for (goes_on, n) in goes_on.iter_mut().zip([first, second]) {
+                    *goes_on = *goes_on || out.dot(n) > 1.0 - SQUARE;
+                }
+            }
+            if goes_on[0] != goes_on[1] {
+                on[0] = on[0] || goes_on[0];
+                on[1] = on[1] || goes_on[1];
+            }
+        }
+        Ok(if on == [true; 2] { [false; 2] } else { on })
+    }
+
     /// Whether the slab `s` of `b` shows everything the faces at the picked edges' ends do behind
     /// the slab's face (tangency-labs/solidcraft#38092). The slab starts a thousandth of the
     /// reach behind that face, so an opening let into the face less deep than that is not in it:

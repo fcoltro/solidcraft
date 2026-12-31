@@ -1,0 +1,1 @@
+blend: a round beside a hole or on a narrow flange ends where its edge ends, and not at the end of the whole wall behind it (#36931)
